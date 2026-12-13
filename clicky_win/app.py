@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 import threading
 import time
@@ -48,6 +49,7 @@ class ClickyApp(QObject):
     _voice_level = Signal(float)         # уровень микрофона для ореола
     speech_finished = Signal()           # TTS договорил (из потока озвучки)
     _job_event = Signal(str, object)     # события агента-задачи (из его потока)
+    _drive_ui_event = Signal(str)        # drive вкл/выкл — из потока задачи в GUI
     _job_ask = Signal(str)               # ask_user из задачи -> окно ввода в GUI
     _morning_ready = Signal(list)        # утренние предложения (из потока LLM)
 
@@ -102,8 +104,8 @@ class ClickyApp(QObject):
         from .drive import DriveMode
 
         self.drive_mode = DriveMode(
-            on_enter=self._on_drive_enter,
-            on_exit=self._on_drive_exit,
+            on_enter=lambda: self._drive_ui_event.emit("enter"),
+            on_exit=lambda reason="": self._drive_ui_event.emit("exit:" + str(reason)),
         )
         if config.agent.enabled:
             from .agent.harness import JobRunner
@@ -123,6 +125,7 @@ class ClickyApp(QObject):
         self._voice_level.connect(self.overlay.set_voice_level)
         self.speech_finished.connect(self._on_speech_finished, Qt.ConnectionType.QueuedConnection)
         self._job_event.connect(self._on_job_event, Qt.ConnectionType.QueuedConnection)
+        self._drive_ui_event.connect(self._on_drive_enter, Qt.ConnectionType.QueuedConnection)
         self._job_ask.connect(self._on_job_ask_dialog, Qt.ConnectionType.QueuedConnection)
         self._morning_ready.connect(self._apply_suggestions, Qt.ConnectionType.QueuedConnection)
 
@@ -238,6 +241,12 @@ class ClickyApp(QObject):
     def trigger_ask(self, question_text: str | None = None) -> None:
         if self._busy:
             return
+        question = (question_text or DEFAULT_QUESTION).strip() or DEFAULT_QUESTION
+        # «Кликни/нажми/открой» — это drive-режим агента с инструментами
+        # (как в оригинале): у чата инструментов нет, и на такую просьбу он
+        # начинает объяснять словами. Уводим вопрос в задачу агенту.
+        if self._wants_action(question) and self.start_job(question):
+            return
         self._busy = True
         self._cancel_speech.clear()
         self._stop_barge_watch()
@@ -245,7 +254,7 @@ class ClickyApp(QObject):
         self.tts.stop()
         # Новый вопрос: стриминговая озвучка начинается с чистого буфера.
         self._spoken_offset = 0
-        self._pending_question = (question_text or DEFAULT_QUESTION).strip() or DEFAULT_QUESTION
+        self._pending_question = question
 
         self.overlay.show_buddy_at_cursor()
         self.overlay.set_state(VoiceState.THINKING)
@@ -363,6 +372,20 @@ class ClickyApp(QObject):
                     "draw", "набросай", "изобрази", "круговорот", "цикл",
                     "как устроен", "как устроена", "как устроено", "как работает",
                     "как работает", "лягушк", "поршень", "циклом")
+
+    # Просьба «сделай на экране» — работа агента с инструментами (клик/ввод/
+    # UIA), как drive-режим оригинала: у чата инструментов нет, поэтому такой
+    # вопрос уходит задачей агенту, а не в болтовню с советами.
+    WANTS_ACTION = ("кликни", "клик ", " клик", "нажми", "нажать на", "щёлкни",
+                    "щелкни", "тыкни", "кликай", "открой ", "закрой ",
+                    "поставь галочку", "убери галочку", "заполни", "впиши",
+                    "впечатай", "введи текст", "набери текст", "напечатай в",
+                    "выбери в меню", "сделай за меня", "сделай это", "press ",
+                    "click ", "tap ")
+
+    def _wants_action(self, question: str) -> bool:
+        text = (question or "").lower()
+        return any(token in text for token in self.WANTS_ACTION)
 
     def _wants_drawing(self, question: str) -> bool:
         text = (question or "").lower()
@@ -599,7 +622,13 @@ class ClickyApp(QObject):
         меню Пуск, которое в Win11 внизу). Если в переднем окне (или на панели
         задач) есть элемент, чьё имя похоже на метку модели, ставим точку в его
         центр — подсветка попадает по адресу даже при слабой модели.
+
+        Прищёлкиваем только к БЛИЖАЙШЕМУ подходящему элементу и только в
+        разумном радиусе: у крупного окна одноимённых элементов много (кнопка
+        «создать» в панели и в меню), и без ограничения дистанции указатель
+        «прыгал» через всё окно к первому попавшемуся.
         """
+        x0, y0 = float(physical_point[0]), float(physical_point[1])
         try:
             words = _label_keywords(label)
             if not words:
@@ -608,14 +637,26 @@ class ClickyApp(QObject):
 
             best = None
             best_score = 0
+            best_distance = None
             for word in words[:4]:
-                for element in da.find_element(word, limit=6):
+                for element in da.find_element(word, limit=8):
                     name = (element.get("name") or "").lower()
                     score = sum(1 for w in words if w in name)
-                    if score > best_score:
+                    distance = math.hypot(float(element["x"]) - x0,
+                                          float(element["y"]) - y0)
+                    # ближе — лучше при том же счёте слов; выше счёт — лучше
+                    # любой более близкий
+                    if (score > best_score
+                            or (score == best_score and best_score > 0
+                                and (best_distance is None
+                                     or distance < best_distance))):
                         best_score = score
                         best = element
-            if best is not None and best_score > 0:
+                        best_distance = distance
+            # «Прищёлкивание» — не телепорт: точка модели близка к правде,
+            # правим только если элемент реально рядом (меньше ~5 см экрана).
+            if best is not None and best_score > 0 and best_distance is not None \
+                    and best_distance <= 160.0:
                 return float(best["x"]), float(best["y"])
         except Exception:
             pass
@@ -669,6 +710,12 @@ class ClickyApp(QObject):
             if not frame:
                 return None
             left, top, right, bottom = frame
+            # Рамка почти во весь экран — это предок-контейнер (панель окна,
+            # корень дерева UIA), а не элемент: рисуем её вместо кольца нельзя,
+            # получится «обведён весь экран» вместо кнопки. Отдаём None —
+            # оверлей покажет аккуратное кольцо в точке.
+            if (right - left) > 1900 or (bottom - top) > 1050:
+                return None
             tl = ClickyOverlay.physical_to_logical_global(left, top)
             # правый/нижний край — на 0.5 пикселя внутрь: hit-тест экрана исключает
             # ровно origin+width, иначе рамки у края экрана (панель задач и т.п.) терялись
@@ -893,8 +940,18 @@ class ClickyApp(QObject):
         # вызывается из потока задачи — только сигнал в GUI
         self._job_event.emit(str(kind), payload)
 
-    def _on_drive_enter(self) -> None:
-        """Агент начал вести мышью: честно показываем это в нотче (как в оригинале)."""
+    def _on_drive_enter(self, event: str = "enter") -> None:
+        """Drive вкл/выкл — индикация в нотче (как в оригинале).
+
+        Всегда приходит через _drive_ui_event (QueuedConnection) из любого
+        потока: прямой GUI-вызов из фонового потока намертво вешал задачу
+        (drive.enter стоял в Qt-вызове, держа лок).
+        """
+        if str(event).startswith("exit"):
+            reason = str(event)[5:]
+            if reason.startswith("esc"):
+                self.overlay.update_response_text("управление снова твоё")
+            return
         self.overlay.show_buddy_at_cursor()
         self.overlay.set_state(VoiceState.THINKING)
         self.overlay.update_response_text("веду… esc — перехватишь управление")

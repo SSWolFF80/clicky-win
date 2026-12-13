@@ -60,6 +60,9 @@ class UiConfig:
     hotkey: str = "ctrl+alt"
     oneshot_hotkey: str = "ctrl+alt+space"
     show_clicky: bool = True
+    # Показывать текст ответа в нотче/бабле. False — только голос (текст
+    # мелькает лишь при ошибках, когда голос недоступен).
+    show_text: bool = False
     bubble_font_px: int = 15
     bubble_hide_seconds: int = 25
     animate_pointing: bool = True

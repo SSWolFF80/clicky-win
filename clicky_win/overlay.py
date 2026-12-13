@@ -253,8 +253,17 @@ class ClickyOverlay(QWidget):
         self.update()
 
     def update_response_text(self, text: str) -> None:
-        """Обновить текст бабла (можно звать на каждый стриминговый чанк)."""
+        """Обновить текст бабла (можно звать на каждый стриминговый чанк).
+
+        show_text=false — остаёмся «только голос»: response_text хранится
+        (прочитать может тест/агент), но бабл не рисуется; исключение —
+        ошибка, там без текста непонятно, что случилось."""
         self.response_text = text
+        if not self.app_config.ui.show_text \
+                and self.state != VoiceState.ERROR \
+                and not str(text).startswith("не получилось"):
+            # только голос: текст ответа не показываем (ошибки — исключение)
+            self.response_text = ""
         self._bubble_hide_timer.start(self.app_config.ui.bubble_hide_seconds * 1000)
         self.update()
 

@@ -243,27 +243,59 @@ def _has_activatable(element) -> bool:
     return False
 
 
+def _click_async(x: float, y: float, button: str = "left",
+                 double: bool = False) -> None:
+    """Клик мышью в отдельном короткоживущем потоке.
+
+    SendInput после UIA-обзора (COM STA) в том же потоке «мёртв»: сообщение
+    не доходит до XAML-приложений (Win11-блокнот: клик по View молча
+    пропадает). Чистый поток без COM доставляет клик как рукой. Так же
+    устроен drive оригинала: действия мышью идут своим контуром.
+    """
+    import threading
+
+    threading.Thread(target=click, args=(x, y, button, double),
+                     daemon=True).start()
+
+
 def _activate(element, label: str) -> tuple[bool, str]:
-    """Пытается «нажать» элемент доступным ему UIA-паттерном."""
+    """Пытается «нажать» элемент доступным ему UIA-паттерном.
+
+    Порядок важен: у пункта меню (menu item) бывает и Invoke, и ExpandCollapse.
+    Invoke «срабатывает» без ошибки, но XAML-флайаут не раскрывает (Win11-блокнот:
+    View молча ничего не делает). Поэтому для пунктов меню Expand пробуем ПЕРВЫМ,
+    и только если его нет — Invoke.
+    """
     try:
         from comtypes.gen import UIAutomationClient as gen
     except Exception as error:
         return False, f"UIA недоступен: {error.__class__.__name__}"
     label = label or "элемент"
+    is_menu = False
     try:
-        pat = element.GetCurrentPattern(_UIA_INVOKE_ID)
-        if pat is not None and bool(pat):
-            pat.QueryInterface(gen.IUIAutomationInvokePattern).Invoke()
-            return True, f"нажал «{label}» (Invoke)"
+        ctype = (element.CurrentLocalizedControlType or "").lower()
+        is_menu = "menu" in ctype
     except Exception:
         pass
-    try:
-        pat = element.GetCurrentPattern(_UIA_EXPAND_ID)
-        if pat is not None and bool(pat):
-            pat.QueryInterface(gen.IUIAutomationExpandCollapsePattern).Expand()
-            return True, f"развернул «{label}» (меню)"
-    except Exception:
-        pass
+    order = [_UIA_EXPAND_ID, _UIA_INVOKE_ID] if is_menu \
+        else [_UIA_INVOKE_ID, _UIA_EXPAND_ID]
+    if _UIA_EXPAND_ID in order:
+        try:
+            pat = element.GetCurrentPattern(_UIA_EXPAND_ID)
+            if pat is not None and bool(pat):
+                pat.QueryInterface(
+                    gen.IUIAutomationExpandCollapsePattern).Expand()
+                return True, f"развернул «{label}» (меню)"
+        except Exception:
+            pass
+    if _UIA_INVOKE_ID in order:
+        try:
+            pat = element.GetCurrentPattern(_UIA_INVOKE_ID)
+            if pat is not None and bool(pat):
+                pat.QueryInterface(gen.IUIAutomationInvokePattern).Invoke()
+                return True, f"нажал «{label}» (Invoke)"
+        except Exception:
+            pass
     try:
         pat = element.GetCurrentPattern(_UIA_TOGGLE_ID)
         if pat is not None and bool(pat):
@@ -288,7 +320,24 @@ def invoke(physical_x: float, physical_y: float) -> tuple[bool, str]:
     элемента прямо под точкой нет ни одного такого паттерна (например, попали во
     внутреннюю подпись кнопки), поднимаемся к предкам — так клик по надписи кнопки
     всё равно «нажимает» саму кнопку.
+
+    Выполняется в отдельном короткоживущем потоке: после UIA-обзора (COM STA)
+    в этом же потоке SendInput-клик до XAML-приложений не доходит.
     """
+    import threading
+
+    result: dict = {}
+
+    def _run() -> None:
+        result["r"] = _invoke_impl(physical_x, physical_y)
+
+    thread = threading.Thread(target=_run)
+    thread.start()
+    thread.join(timeout=10)
+    return result.get("r", (False, "клик не выполнился"))
+
+
+def _invoke_impl(physical_x: float, physical_y: float) -> tuple[bool, str]:
     element, _rect = _element_at(physical_x, physical_y)
     if element is None:
         return False, "под точкой нет элемента"
@@ -300,6 +349,12 @@ def invoke(physical_x: float, physical_y: float) -> tuple[bool, str]:
     for _ in range(6):
         name, ctype = _name_and_type(current)
         last_label = name or ctype or last_label
+        # пункты меню XAML молчат на Invoke/Expand — открываем настоящим
+        # кликом, как человек (оригинальный drive так и делает); мы и так
+        # в чистом потоке (обёртка invoke) — кликаем напрямую
+        if "menu" in (ctype or "").lower():
+            click(physical_x, physical_y)
+            return True, f"кликнул «{last_label}» (меню)"
         ok, message = _activate(current, name or ctype)
         if ok:
             return True, message
@@ -320,7 +375,26 @@ def invoke_by_name(name: str, hwnd: int | None = None) -> tuple[bool, str]:
 
     Надёжнее координатного invoke_element: не зависит от DPI и перекрытия окон.
     Ищет в окне hwnd (или в переднем), берёт первый элемент с паттерном действия.
+
+    ВАЖНО: выполняется в отдельном короткоживущем потоке. Если поток уже
+    «трогал» UIA (COM STA), SendInput-клик из него молча не доходит до
+    XAML-приложений (Win11-блокнот: меню View не раскрывается). Чистый поток
+    без COM-истории доставляет клик всегда.
     """
+    import threading
+
+    result: dict = {}
+
+    def _run() -> None:
+        result["r"] = _invoke_by_name_impl(name, hwnd)
+
+    thread = threading.Thread(target=_run)
+    thread.start()
+    thread.join(timeout=10)
+    return result.get("r", (False, "клик не выполнился"))
+
+
+def _invoke_by_name_impl(name: str, hwnd: int | None = None) -> tuple[bool, str]:
     if not name:
         return False, "пустое имя элемента"
     from . import uia as _u
@@ -356,6 +430,20 @@ def invoke_by_name(name: str, hwnd: int | None = None) -> tuple[bool, str]:
         el_name, _ctype = _name_and_type(element)
         if el_name and needle in el_name.lower():
             if _has_activatable(element):
+                # Пункты меню XAML (Win11-блокнот и др.) молчат на Invoke и
+                # Expand: паттерн «срабатывает», а флайаут не выпадает. Как в
+                # оригинале (drive-режим водит мышью как человек), меню
+                # надёжнее открывать настоящим кликом по центру пункта —
+                # и клик идёт отдельным потоком (COM-поток глушит SendInput).
+                ctype_l = (_ctype or "").lower()
+                if "menu" in ctype_l:
+                    rect = _u._rect_of(element)
+                    if rect:
+                        cx, cy = (rect[0] + rect[2]) // 2, (rect[1] + rect[3]) // 2
+                        # мы и так в чистом потоке (обёртка invoke_by_name) —
+                        # кликаем напрямую
+                        click(cx, cy)
+                        return True, f"кликнул «{el_name}» (меню)"
                 return _activate(element, el_name)
             matched_unactivatable = True
         if depth < 16:

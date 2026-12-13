@@ -127,6 +127,7 @@ def main() -> int:
     config.llm.model = "mock-vision-7b"
     config.ui.bubble_hide_seconds = 300
     config.speech.tts_provider = "none"  # в service-сессии SAPI может не быть
+    config.ui.show_text = True  # смок проверяет бабл с текстом ответа
 
     overlay = ClickyOverlay(config)
     clicky = ClickyApp(config, overlay, tray=None)

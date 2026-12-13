@@ -6,3 +6,8 @@ dist/
 __pycache__/
 *.pyc
 tests_manual/out/
+
+# рабочее состояние агента (рuntайм)
+jobs/
+clicky.log
+state.json

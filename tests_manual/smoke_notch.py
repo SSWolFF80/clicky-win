@@ -76,6 +76,9 @@ def main() -> int:
           any(name != "QImage" for name in seen_devices))
 
     # 2) текст ответа пружинно раскрывает нотч
+    #    (show_text=false — режим «только голос»: текст не показывается и
+    #    нотч не раскрывается; здесь проверяем именно показ текста)
+    config.ui.show_text = True
     long_text = ("на экране редактор кода и терминал — могу собрать проект, "
                  "объяснить ошибку или найти файл, скажи что нужно")
     notch.update_response_text(long_text)
@@ -83,6 +86,14 @@ def main() -> int:
     check("раскрыт до максимальной ширины", abs(notch.window.width() - EXPANDED_W) < 12)
     check("высота выросла", notch.window.height() > 110)
     check("строк набрано", 1 < len(notch._lines) <= 9)
+
+    # 2b) show_text=false (только голос): текст не показывается, нотч не
+    #     раскрывается текстом ответа
+    config.ui.show_text = False
+    notch.update_response_text(long_text)
+    pump(app, 0.5)
+    check("только голос: строк нет", notch._lines == [])
+    config.ui.show_text = True
     pixmap = notch.window.grab()
     check("кадр не пустой", not pixmap.isNull() and pixmap.width() > 100 and pixmap.height() > 1)
     Path(ROOT / "tests_manual/out").mkdir(parents=True, exist_ok=True)

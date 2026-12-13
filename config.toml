@@ -65,6 +65,9 @@ hotkey_mode = "push_to_talk"
 hotkey = "ctrl+alt"
 oneshot_hotkey = "ctrl+alt+space"
 show_clicky = true
+# Показывать текст ответа в нотче/бабле. false — только голос (текст остаётся
+# лишь при ошибках). Включи true, если голоса нет и нужно читать глазами.
+show_text = false
 bubble_font_px = 15
 # Через сколько секунд после ответа спрятать бабл.
 bubble_hide_seconds = 25

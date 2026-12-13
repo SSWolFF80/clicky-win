@@ -241,21 +241,34 @@ class ClickyNotch:
     # -------------------------------------------------------------- текст
 
     def update_response_text(self, text: str) -> None:
-        self.response_text = text
-        if text:
+        """Текст ответа в нотче. При show_text=false остаётся только голос:
+        слово-статус в шапке (думаю…/говорю…) остаётся, длинный текст нет —
+        единственное исключение ошибки, когда голос молчит.
+
+        response_text хранит именно ПОКАЗЫВАЕМЫЙ текст: _maybe_collapse
+        сворачивает нотч по его пустоте, поэтому спрятанный текст обязан
+        сюда не попадать."""
+        shown_text = text if (self.app_config.ui.show_text
+                              or self.state == VoiceState.ERROR
+                              or str(text).startswith("не получилось")) else ""
+        self.response_text = shown_text
+        if shown_text:
             self.show_buddy_at_cursor()
             self.open_to(1.0)
+        else:
+            self._maybe_collapse()
         metrics = QFontMetrics(self.ui_font)
         max_width = EXPANDED_W - NOTCH_PADDING * 2
-        lines = wrap_text_to_lines(text, metrics, max_width) if text else []
+        lines = wrap_text_to_lines(shown_text, metrics, max_width) if shown_text else []
         if len(lines) > MAX_TEXT_LINES:
             lines = lines[:MAX_TEXT_LINES]
             lines[-1] = lines[-1][:-1].rstrip(" ,.") + "…"
         self._lines = lines
         self._relayout()
         self.window.update()
-        hide_ms = self.app_config.ui.bubble_hide_seconds * 1000
-        self._collapse_timer.start(hide_ms)
+        if shown_text:
+            hide_ms = self.app_config.ui.bubble_hide_seconds * 1000
+            self._collapse_timer.start(hide_ms)
 
     def clear_response_text(self) -> None:
         self.response_text = ""
