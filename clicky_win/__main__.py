@@ -511,9 +511,26 @@ def main(argv: list[str] | None = None) -> int:
             tray.notify("Clicky", f"always-on не запустился: {always_on_error}")
 
     tray.show()
+    # Первый показ (как PlayWelcome оригинала): персонаж у курсора печатает
+    # «Привет, я HeyClicky» по 0.03 c/символ, держит 2 c, растворяется 0.5 c.
+    # Дальнейшие запуски — тихо: welcome только на свежей установке.
+    from .app_paths import app_dir
+
+    welcome_marker = app_dir() / ".welcomed"
     if config.ui.show_clicky:
-        overlay.show_buddy_at_cursor()
-        overlay.set_state(VoiceState.IDLE)
+        if not welcome_marker.exists():
+            try:
+                welcome_marker.touch()
+            except OSError:
+                pass
+            if hasattr(overlay, "play_welcome"):
+                overlay.play_welcome()
+            else:
+                overlay.show_buddy_at_cursor()
+                overlay.set_state(VoiceState.IDLE)
+        else:
+            overlay.show_buddy_at_cursor()
+            overlay.set_state(VoiceState.IDLE)
 
     if clicky.voice_available() and config.ui.hotkey_mode == "push_to_talk":
         print(f"clicky запущен. держи {config.ui.hotkey} и говори, отпусти — спросит. "

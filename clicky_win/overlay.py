@@ -7,6 +7,7 @@ window, которое никогда не перехватывает фокус
 from __future__ import annotations
 
 import math
+import random
 import time
 from enum import Enum
 
@@ -79,6 +80,13 @@ def _quadratic_bezier(start: QPointF, control: QPointF, finish: QPointF, t: floa
                    inverse * inverse * start.y() + 2 * inverse * t * control.y() + t * t * finish.y())
 
 
+# Фразы указания — 1:1 с CursorLayer.PointingPhrases оригинала
+# (ru.json: notch.rightHere / notch.thisOne / notch.overHere /
+#  notch.clickThis / notch.hereItIs / notch.foundIt).
+POINTING_PHRASES = ("Вот тут!", "Вот это!", "Смотри сюда!",
+                    "Жми сюда!", "Вот, смотри!", "Нашлось!")
+
+
 class ClickyOverlay(QWidget):
     """Одно окно на весь виртуальный стол: аватар у курсора, бабл, кольцо-указатель."""
 
@@ -123,6 +131,12 @@ class ClickyOverlay(QWidget):
         # Какие шаги уже «прозвучали» (звук ставится один раз на шаг, не на кадр).
         self._sounded_beats: set[int] = set()
         self._piece_roles: dict[str, str] = {}
+        # Welcome (CursorMessageBubble оригинала): печать + hold 2с + fade 0.5с.
+        self._welcome_shown = False
+        self._welcome_typed = ""
+        self._welcome_typed_at = 0.0
+        self._welcome_done = None
+        self._welcome_timer = None
         # Звуки рисования из набора оригинала (бумага, стикер, ручка, ластик).
         self.sounds = SoundBoard(assets_dir(),
                                  enabled=getattr(app_config.ui, "draw_sounds", True),
@@ -208,6 +222,71 @@ class ClickyOverlay(QWidget):
             animation.start()
             self._opacity_animation = animation  # держать ссылку до конца анимации
 
+    # ------------------------------------------------- welcome (как в оригинале)
+
+    def play_welcome(self, on_done=None) -> None:
+        """Приветствие CursorMessageBubble.ShowWelcome оригинала:
+        «Привет, я HeyClicky» (notch.hiImHeyclicky из ru.json), печать
+        по 1 символу каждые 0.03 c, пауза 2 c, растворение 0.5 c."""
+        self.show_buddy_at_cursor()
+        message = "Привет, я HeyClicky"
+        self._welcome_shown = True
+        self._welcome_typed = ""
+        self._welcome_typed_at = time.monotonic()
+        self._welcome_done = on_done
+        self.update_response_text("")
+
+        def tick() -> None:
+            elapsed = time.monotonic() - self._welcome_typed_at
+            # фаза 1: печать (0.03 c на символ)
+            typed = int(elapsed / 0.03)
+            if typed < len(message):
+                self._welcome_typed = message[:typed]
+                self.response_text = self._welcome_typed
+                self.update()
+                return
+            self._welcome_typed = message
+            # фаза 2: пауза 2 c (holdSeconds оригинала)
+            if elapsed < len(message) * 0.03 + 2.0:
+                if self.response_text != message:
+                    self.response_text = message
+                    self.update()
+                return
+            # фаза 3: fade-out 0.5 c (BeginFadeOut(Welcome) = 0.5 c)
+            fade = min(1.0, (elapsed - len(message) * 0.03 - 2.0) / 0.5)
+            if fade >= 1.0:
+                self.response_text = ""
+                self._welcome_typed = ""
+                self._welcome_typed_at = 0.0
+                self.update()
+                done = self._welcome_done
+                self._welcome_done = None
+                if done is not None:
+                    done()
+                return
+            # во время fade показываем неполный текст (упрощение: гасим по длине)
+            keep = int(len(message) * (1.0 - fade))
+            shown = message[:keep] if keep else "…"
+            if self.response_text != shown:
+                self.response_text = shown
+                self.update()
+
+        self._welcome_timer = QTimer(self)
+        self._welcome_timer.setInterval(30)
+        self._welcome_timer.timeout.connect(tick)
+        self._welcome_timer.start()
+
+    def cancel_welcome(self) -> None:
+        timer = getattr(self, "_welcome_timer", None)
+        if timer is not None and timer.isActive():
+            timer.stop()
+        self._welcome_typed = ""
+        self._welcome_typed_at = 0.0
+        done = getattr(self, "_welcome_done", None)
+        self._welcome_done = None
+        if done is not None:
+            done()
+
     def fade_out(self) -> None:
         self.state = VoiceState.HIDDEN
         self.response_text = ""
@@ -236,7 +315,15 @@ class ClickyOverlay(QWidget):
                       start_hint: QPointF | None = None,
                       frame_logical: QRectF | None = None) -> None:
         """M4: синий треугольник летит от аватара (или start_hint) по дуге, затем кольцо.
-        frame_logical — точная рамка элемента из UIA (рисуем её вместо круга)."""
+        frame_logical — точная рамка элемента из UIA (рисуем её вместо круга).
+
+        Траектория 1:1 с OverlayCursorFlightPath.cs оригинала:
+        длительность = clamp(дистанция/800, 0.6, 1.4) c (не фиксированные 0.7),
+        высота дуги = min(20% дистанции, 80 px) над серединой,
+        масштаб в полёте = 1 + sin(pi*t)*0.3 (растёт к середине дуги)."""
+        # Оригинал (CursorLayer.PointAt): пустая подпись → случайная фраза
+        # из PointingPhrases («Вот тут!», «Жми сюда!», …).
+        label = str(label or "").strip() or random.choice(POINTING_PHRASES)
         self._flight_label = label
         self._flight_frame = frame_logical
         if not self.app_config.ui.animate_pointing:
@@ -246,10 +333,17 @@ class ClickyOverlay(QWidget):
         if self._pointer_only and not self.isVisible():
             self.set_window_geometry_to_virtual_desktop()
             self.show()
-        mid_lift = abs(logical_global.y() - start.y()) * 0.35 + 60.0
-        control = (start + logical_global) / 2.0 + QPointF(0, -mid_lift)
+        # Оригинал: duration = clamp(dist/800, 0.6, 1.4)
+        dx = logical_global.x() - start.x()
+        dy = logical_global.y() - start.y()
+        dist = math.hypot(dx, dy)
+        duration = max(0.6, min(dist / 800.0, 1.4))
+        # Оригинал: control = midpoint - (0, min(dist*0.2, 80))
+        arc = min(dist * 0.2, 80.0)
+        control = QPointF((start.x() + logical_global.x()) / 2.0,
+                          (start.y() + logical_global.y()) / 2.0 - arc)
         self._flight_position = start
-        self._flight = (start, control, logical_global, time.monotonic(), 0.7)
+        self._flight = (start, control, logical_global, time.monotonic(), duration)
         self.update()
 
     def update_response_text(self, text: str) -> None:
@@ -682,19 +776,32 @@ class ClickyOverlay(QWidget):
             text_y += line_height
 
     def _paint_flying_pointer(self, painter: QPainter, origin) -> None:
+        # Оригинал (OverlayCursorFlightPath.Pose): масштаб растёт к середине
+        # дуги — Scale = 1 + sin(pi*t)*0.3, а наконечник повёрнут по касательной
+        # дуги (RotationDegrees из производной Безье + 90°).
         position = QPointF(self._flight_position.x() - origin.x(),
                            self._flight_position.y() - origin.y())
+        flight = self._flight
+        progress = 0.0
+        if flight is not None:
+            start, control, finish, started_at, duration = flight
+            progress = min(1.0, (time.monotonic() - started_at) / max(duration, 1e-6))
+        scale = 1.0 + math.sin(progress * math.pi) * 0.3
         trail = QPainterPath()
-        trail.addEllipse(position, 14, 14)
+        trail.addEllipse(position, 14 * scale, 14 * scale)
         painter.fillPath(trail, QColor(76, 141, 255, 60))
+        painter.save()
+        painter.translate(position)
+        painter.scale(scale, scale)
         pointer = QPainterPath()
-        pointer.moveTo(position + QPointF(-7, -7))
-        pointer.lineTo(position + QPointF(9, -2))
-        pointer.lineTo(position + QPointF(-2, 9))
+        pointer.moveTo(QPointF(-7, -7))
+        pointer.lineTo(QPointF(9, -2))
+        pointer.lineTo(QPointF(-2, 9))
         pointer.closeSubpath()
         painter.fillPath(pointer, QColor(76, 141, 255))
         painter.setPen(QPen(QColor(255, 255, 255, 200), 1))
         painter.drawPath(pointer)
+        painter.restore()
 
     def _reassert_topmost(self) -> None:
         if self.isVisible():
