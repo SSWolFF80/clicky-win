@@ -56,6 +56,14 @@ def main() -> int:
     user32.GetClassNameW(hwnd, cls, 64)
     print(f"окно: hwnd={hwnd} класс={cls.value}")
 
+    # Блокнот обязан быть ВЕРХНИМ окном: если сверху браузер, точка меню
+    # попадает в него, и UIA честно вернёт элемент браузера — тест будет
+    # проверять не то окно. Поднимаем и активируем.
+    user32.SetWindowPos(wt.HWND(hwnd), wt.HWND(-1), 0, 0, 0, 0,
+                        0x0002 | 0x0001 | 0x0040)   # NOMOVE|NOSIZE|SHOWWINDOW
+    user32.SetForegroundWindow(wt.HWND(hwnd))
+    time.sleep(0.6)
+
     from clicky_win.uia import element_frame_at
 
     rect = wt.RECT()

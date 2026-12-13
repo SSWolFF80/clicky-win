@@ -274,14 +274,36 @@ class SceneBuilder:
         at = mark.get("at") or (0, 0)
         x, y = float(at[0]), float(at[1])
         if do == "line":
-            pts = [(float(p[0]), float(p[1])) for p in mark.get("pts") or []]
+            raw_pts = mark.get("pts") or []
+            # line(pts) ждёт СПИСОК ПАР; слабые модели могут передать
+            # плоский список или вообще одно число — выживаем, не роняем
+            # программу целиком
+            if not isinstance(raw_pts, (list, tuple)):
+                return
+            if raw_pts and isinstance(raw_pts[0], (int, float)):
+                if len(raw_pts) == 4:
+                    raw_pts = [(raw_pts[0], raw_pts[1]),
+                               (raw_pts[2], raw_pts[3])]
+                elif len(raw_pts) % 2 == 0:
+                    raw_pts = [(raw_pts[i], raw_pts[i + 1])
+                               for i in range(0, len(raw_pts), 2)]
+                else:
+                    return
+            pts = []
+            for p in raw_pts:
+                try:
+                    pts.append((float(p[0]), float(p[1])))
+                except (TypeError, ValueError, IndexError, KeyError):
+                    continue
+            if not pts:
+                return
             self._add("line", [dp.Prim(kind="line", pts=pts,
-                                         stroke=dp.tone(mark.get("tone", ""), self.ink),
-                                         size=float(mark.get("size", 3.0)),
-                                         alpha=float(mark.get("alpha", 1.0)),
-                                         arrow=bool(mark.get("arrow")),
-                                         role=str(mark.get("role") or ""))],
-                       _box_of_pts(pts))
+                                       stroke=dp.tone(mark.get("tone", ""), self.ink),
+                                       size=float(mark.get("size", 3.0)),
+                                       alpha=float(mark.get("alpha", 1.0)),
+                                       arrow=bool(mark.get("arrow")),
+                                       role=str(mark.get("role") or ""))],
+                      _box_of_pts(pts))
             return
         if do == "text":
             text = str(mark.get("text") or "")
@@ -304,9 +326,9 @@ class SceneBuilder:
             return
         if do == "frame":
             w, h = float(mark.get("w", 0)), float(mark.get("h", 0))
-            prims, box = dp.frame_area(x, y, w, h,
-                                        str(mark.get("text") or ""),
-                                        color=self.ink)
+            prims, box = dp.frame_mark(x, y, w, h,
+                                       str(mark.get("text") or ""),
+                                       color=self.ink)
             self._add("frame", prims, box)
             return
         if do == "paper":

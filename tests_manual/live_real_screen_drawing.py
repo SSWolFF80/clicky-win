@@ -108,10 +108,17 @@ def main() -> int:
         return (min(xs), min(ys), max(xs), max(ys)) if xs else None
 
     old_box = bbox(prims_all)
-    # замеряем ТОЛЬКО контур рамки: подпись стоит НАД ней и сдвинула бы bbox
+    # замеряем ТОЛЬКО контур выделения: подпись стоит НАД ним и сдвинула бы
+    # bbox. Выделением считаем любую рамочную фигуру (frame/ring/target/
+    # rect/highlight) — модель выбирает любую из них
     frame_prims = [(prim, b) for prim, b in mapped
-                   if getattr(prim, "role", "") == "frame"]
-    new_box = bbox(frame_prims or mapped)
+                   if getattr(prim, "role", "") in
+                   ("frame", "ring", "target", "highlight")]
+    if not frame_prims:
+        print("модель не дала рамочных фигур (frame/ring/target)")
+        print("LIVE REAL SCREEN DRAWING: SKIP (нет выделения в ответе)")
+        return 0
+    new_box = bbox(frame_prims)
     print(f"\n«как было» (сырые координаты модели, они же логические): "
           f"{old_box[0]:.0f},{old_box[1]:.0f}..{old_box[2]:.0f},{old_box[3]:.0f}")
     print(f"«как стало» (после пересчёта, только рамка):            "
