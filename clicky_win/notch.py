@@ -22,6 +22,11 @@ from .overlay import VoiceState, ClickyOverlay, wrap_text_to_lines
 from .win_zorder import force_topmost
 from .fonts import ui_font_family
 
+# Размеры сняты с оригинала (кадры onboarding-видео HeyClicky v1.1.7,
+# см. heyclicky-media/NOTCH_ORIGINAL_zoom.png): свёрнутая капсула — узкая
+# тёмная пилюля ~300 px шириной и ~38 px высотой; при раскрытии растёт вниз
+# и вширь до ~620. Точные числа — как в оригинальном SuggestionsTableRules:
+# остров живёт у верхнего края (islandHeight 16), раскрывается «пружиной».
 COLLAPSED_W = 300
 COLLAPSED_H = 38
 EXPANDED_W = 620
@@ -37,9 +42,19 @@ STATE_WORDS = {
     VoiceState.IDLE.value: "clicky",
     VoiceState.LISTENING.value: "слушаю…",
     VoiceState.THINKING.value: "думаю…",
-    VoiceState.TALKING.value: "говорю…",
+    VoiceState.TALKING.value: "отвечаю…",  # оригинал: notch.speaking = «Отвечаю…»
     VoiceState.ERROR.value: "ой, ошибка",
 }
+
+# Тайминги из декомпилированного NotchPresenter.cs оригинала:
+#   HoldAfterListening  = 2.5 с — слово «слушаю…» держится после конца прослушки
+#   HoldAfterProcessing = 30  с — «думаю…» держится, пока агент работает
+#   HoldAfterResponding = 0.3 с — «отвечаю…» гаснет сразу после озвучки
+#   AutoDismissForTextResponse: пусто→10с; ≤32 слов и ≤3 строк→10с;
+#     ≤90 слов и ≤8 строк→20с; иначе 30с (пауза при наведении)
+HOLD_AFTER_LISTENING_S = 2.5
+HOLD_AFTER_PROCESSING_S = 30.0
+HOLD_AFTER_RESPONDING_S = 0.3
 
 
 class _NotchWindow(QWidget):
@@ -219,13 +234,23 @@ class ClickyNotch:
     # -------------------------------------------------------------- статус
 
     def set_state(self, state: VoiceState) -> None:
+        prev = self.state
         self.state = state
         if state in (VoiceState.LISTENING, VoiceState.THINKING, VoiceState.TALKING,
                      VoiceState.ERROR):
             self.show_buddy_at_cursor()
             self.open_to(1.0)
-        elif state == VoiceState.IDLE:
-            self._collapse_timer.start(1500)
+            # Оригинал (NotchPresenter.SetVoiceState): при возврате в idle
+            # слово-статус не исчезает мгновенно, а «держится» (heldVoiceEvent)
+            # разное время в зависимости от того, чем был предыдущий статус.
+            self._collapse_timer.stop()
+        elif state == VoiceState.IDLE and prev != VoiceState.IDLE:
+            hold_s = {
+                VoiceState.LISTENING: HOLD_AFTER_LISTENING_S,
+                VoiceState.THINKING: HOLD_AFTER_PROCESSING_S,
+                VoiceState.TALKING: HOLD_AFTER_RESPONDING_S,
+            }.get(prev, 0.3)
+            self._collapse_timer.start(int(hold_s * 1000))
         self.window.update()
 
     def set_voice_level(self, level: float) -> None:
@@ -237,6 +262,24 @@ class ClickyNotch:
         if (self.state in (VoiceState.IDLE, VoiceState.HIDDEN)
                 and not self.response_text and self._open_target > 0.0):
             self.open_to(0.0)
+
+    # ------------------------------------- авто-скрытие ответа (как в оригинале)
+
+    @staticmethod
+    def _auto_dismiss_seconds(answer: str) -> float:
+        """NotchPresenter.AutoDismissForTextResponse оригинала:
+        пустой текст → 10с; ≤32 слов и ≤3 строк → 10с; ≤90 слов и ≤8 строк
+        → 20с; иначе 30с. Строкой считается перенос по ~74 символа."""
+        text = (answer or "").strip()
+        if not text:
+            return 10.0
+        words = len(text.split())
+        rows = sum(max(1, -(-len(line) // 74)) for line in text.split("\n"))
+        if words <= 32 and rows <= 3:
+            return 10.0
+        if words <= 90 and rows <= 8:
+            return 20.0
+        return 30.0
 
     # -------------------------------------------------------------- текст
 
@@ -267,8 +310,8 @@ class ClickyNotch:
         self._relayout()
         self.window.update()
         if shown_text:
-            hide_ms = self.app_config.ui.bubble_hide_seconds * 1000
-            self._collapse_timer.start(hide_ms)
+            hide_s = self._auto_dismiss_seconds(shown_text)
+            self._collapse_timer.start(int(hide_s * 1000))
 
     def clear_response_text(self) -> None:
         self.response_text = ""
