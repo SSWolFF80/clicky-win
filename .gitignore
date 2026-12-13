@@ -1,0 +1,8 @@
+.venv/
+.cache/
+build/
+dist/
+*.zip
+__pycache__/
+*.pyc
+tests_manual/out/

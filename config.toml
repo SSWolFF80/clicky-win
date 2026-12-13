@@ -1,0 +1,153 @@
+# Clicky для Windows — все настройки локальные, ничего не уходит в облако.
+
+[llm]
+# OpenAI-совместимый локальный сервер (LM Studio / llama.cpp / vLLM / Ollama).
+# Ollama: http://127.0.0.1:11434/v1
+# vLLM на 10.10.90.101:8000 — Qwen3.8-27B-FP8: быстрее (0.1-2 c) и заметно лучше
+# рисует схемы [SKETCH:...], чем qwen2.5vl:7b.
+base_url = "http://10.10.90.101:8000/v1"
+# Имя модели. Если пусто — возьмём первую модель, которую отдаст сервер.
+# 10.10.90.101:8000 (vLLM) отдаёт: Qwen3.8 (vision, 27B).
+# Резерв на 10.10.90.102:11434 (Ollama): qwen2.5vl:7b, minicpm-v:8b.
+model = "Qwen3.8"
+api_key = ""
+temperature = 0.6
+# Хватает и на длинное объяснение, и на блок схем [SKETCH:...] в конце
+# (при 700 блок обрывался, и схемы не рисовались).
+max_tokens = 1400
+
+[vision]
+enabled = true
+# Скриншоты сжимаются до этой ширины (лучший баланс для vision-моделей ~1568).
+max_image_width = 1568
+jpeg_quality = 75
+
+[speech]
+# Распознавание речи: gateway (шлюз «Зиночки» на 102: GigaAM — лучший русский)
+# | whisper (локальный faster-whisper) | none (только клики/хоткей).
+# При сетевом сбое gateway сам падает в резерв на локальный whisper.
+stt_provider = "gateway"
+# tiny | base | small | medium | large-v3 — tiny/base почти мгновенно на CPU.
+whisper_model = "small"
+# auto | cpu | cuda — auto берёт GPU, только если он есть И CUDA-рантайм грузится;
+# иначе Whisper сам и осмысленно работает на CPU (в clicky.log будет подсказка).
+whisper_device = "auto"
+# Папки с CUDA- DLL (cublas64_12.dll) для GPU-режима, если CUDA не в PATH.
+# Пример: ["C:/Users/ВЫ/AppData/Local/Programs/LM Studio/resources/cuda/bin"]
+# (можно и просто положить cublas64_12.dll рядом с Clicky.exe — тогда этот список не нужен).
+cuda_dll_dirs = []
+# Язык распознавания: ru | en | auto
+language = "ru"
+# Кэш моделей faster-whisper (пусто — стандартный ~/.cache/huggingface).
+# Держим рядом с проектом: модель скачана один раз и лежит в репозитории.
+hf_home = ".cache/huggingface"
+# Озвучка ответов: gateway (тёплый женский «Зиночка», OmniVoice с 102)
+# | sapi (встроенный Windows, офлайн) | none
+tts_provider = "gateway"
+# Имя/подстрока голоса SAPI (например "Irina"); пусто — голос Windows по умолчанию.
+tts_voice = ""
+tts_rate = 195
+# Голосовой шлюз personal-ai-assistant («Зиночка»): ASR GigaAM + TTS OmniVoice.
+# gateway_url — сам шлюз без /v1; gateway_token = MODEL_API_KEY того же проекта.
+gateway_url = "http://10.10.90.102:8000"
+gateway_token = "YSmsiZiPg/h42oIKUoWx3iBYlon1B1hS"
+
+[ui]
+# Интерфейс напарника:
+#   notch  — «чёлка» по центру верхнего края экрана (v2, как в оригинале);
+#   bubble — аватар у курсора с баблом (v1).
+mode = "notch"
+# Режим вызова:
+#   push_to_talk — зажать ctrl+alt (говорить) и отпустить (вопрос уйдёт);
+#   oneshot      — нажать ctrl+alt+space: просто спросить про экран без голоса.
+hotkey_mode = "push_to_talk"
+# Комбинация для push_to_talk (модификаторы) и для oneshot (модификатор+клавиша).
+hotkey = "ctrl+alt"
+oneshot_hotkey = "ctrl+alt+space"
+show_clicky = true
+bubble_font_px = 15
+# Через сколько секунд после ответа спрятать бабл.
+bubble_hide_seconds = 25
+# M4: анимированный перелёт указателя к точке из [POINT:...].
+animate_pointing = true
+# B9: схемы рисуются постепенно, в такт рассказу (штрих растёт, рамка обводится,
+# круг чертится дугой, подпись всплывает). false — фигуры появляются сразу.
+draw_animations = true
+# Звуки рисования из набора оригинала (Assets/Sounds): лист бумаги ложится,
+# стикер прижимается, ручка чертит, ластик стирает. Всё локально, без сети.
+draw_sounds = true
+draw_volume = 0.45
+# «Ушастые» сигналы персонажа (Assets/Earcons): спросил, удивился, агент готов.
+earcons = true
+
+[history]
+max_messages = 24
+
+[agent]
+# M2: «задачи-агент» — фоновый агент с инструментами (shell, поиск в интернете,
+# план, память задачи). Пункт меню в трее: «Задать задачу…».
+enabled = true
+# Модель агента (нужна такая, что умеет tool-calls). Qwen3.8 на 10.10.90.101:8000
+# инструменты поддерживает — проверено, поэтому берём общую модель.
+# Резерв на 10.10.90.102: qwen2.5:14b-instruct, gpt-oss:20b, llama3.1:8b.
+# НЕ qwen2.5vl:7b — ей не дают инструменты (Ollama отвечает 400).
+# Пусто = общая [llm].model.
+model = ""
+workdir = "jobs"        # папка задач рядом с программой (job.json, report.md, memory.md)
+skills_dir = "skills"   # скиллы SKILL.md (папки со SKILL.md), индекс виден агенту
+max_steps = 40
+shell_timeout_seconds = 120
+
+[morning]
+# Утро: модель предлагает 3 задачи, которые можно снять с плеч (карточки
+# в меню трея: Сделать / Поправить… / Не надо). enabled=false — выключить.
+enabled = true
+time = "08:30"
+days = "weekdays"      # daily | weekdays | weekend
+
+[dictation]
+# Диктовка в любое поле (как в оригинале): двойной тап Ctrl → говори →
+# пауза 1.4 с заканчивает запись → текст печатается в сфокусированное поле
+# (через буфер обмена, поэтому работает в любом редакторе). Пароли не
+# печатаем: поле пароля → текст просто в буфере.
+enabled = true
+key = "ctrl"           # ctrl | shift | alt
+tidy = true            # привести транскрипт в порядок локальной LLM
+paste_via_clipboard = true
+
+[always_on]
+# Always-on слушание (как в оригинале): тройной тап Ctrl → Clicky слышит
+# постоянно, каждая законченная фраза = вопрос (с экраном и ответом).
+# Требует наушники: с колонками Clicky услышит сам себя. Ещё раз тройной
+# тап — выключить.
+enabled = true
+key = "ctrl"           # ctrl | shift | alt
+
+# Рутинные задачи по расписанию (каждая срабатывает раз в сутки в HH:MM):
+# [[routines]]
+# name = "сводка загрузок"
+# time = "09:00"
+# days = "weekdays"
+# prompt = "Посмотри ~/Downloads, найди дубли и старые установщики, составь список на чистку. Ничего не удаляй без спроса."
+
+[personality]
+# Личность Clicky (как карточки «a new Clicky» в оригинале): имя, цвет
+# и характер. Меняется в трее: «🎭 Личность». Характер попадает в промпт
+# и меняет тон ответов. Ключи: apricot, auburn, blush, butter, chestnut,
+# coral, golden, jade, lavender, lilac, ocean, peach, periwinkle (умолчание),
+# rose, sage, seafoam, silver, sky, violet, warmTan, battleArmor, knightArmor,
+# monkRobe, travelCoat, flightSuit, spaceSuit, courierDress, gardenApron,
+# lanternRobe, forestPoncho, trainingSuit, web, bouncy, evenKeeled,
+# cleanEdges, fullOfFeeling, cheerful.
+key = "periwinkle"
+
+# MCP-коннекторы (как «bring any MCP server» в оригинале): любой Model
+# Context Protocol сервер — HTTP или процесс. Его инструменты становятся
+# инструментами агента (mcp_<имя>). Примеры:
+# [[mcp]]
+# name = "github"
+# url = "http://127.0.0.1:8765/mcp"
+# [[mcp]]
+# name = "files"
+# command = "C:\\tools\\mcp-server.exe"
+# args = ["--mode", "files"]
